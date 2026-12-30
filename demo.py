@@ -33,7 +33,8 @@ LAYER_KEYS = [pygame.K_q, pygame.K_w, pygame.K_e, pygame.K_r, pygame.K_t, pygame
               pygame.K_u, pygame.K_i, pygame.K_o, pygame.K_p]
 PRESET_NAMES = list(PRESETS)
 PRESET_KEYS = [pygame.K_1, pygame.K_2, pygame.K_3, pygame.K_4, pygame.K_5,
-               pygame.K_6, pygame.K_7, pygame.K_8, pygame.K_9, pygame.K_0]
+               pygame.K_6, pygame.K_7, pygame.K_8, pygame.K_9, pygame.K_0,
+               pygame.K_MINUS, pygame.K_EQUALS, pygame.K_BACKSLASH]
 CONFIG_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "configs")
 
 BG, FG, DIM, ACC, BAR, WARN = (16, 18, 26), (220, 222, 230), (110, 115, 135), (130, 190, 255), (60, 66, 88), (255, 200, 120)
@@ -184,6 +185,7 @@ def main() -> None:
                         log.append("solo off")
                     else:
                         before = solo[1] if solo else {x.name: x.enabled for x in eng.layers}
+                        layer.resting = False  # hear it now, until the next section
                         for x in eng.layers:
                             x.enabled = x is layer
                             if x is not layer:
@@ -193,6 +195,10 @@ def main() -> None:
                         if eng.target[layer.param] < layer.threshold + 0.15:
                             log.append(f"  (raise {layer.param} to hear it)")
                 else:
+                    if layer.enabled and layer.resting:  # call it in early, until the next section
+                        layer.resting = False
+                        log.append(f"{layer.name} joins until the next section")
+                        continue
                     layer.enabled = not layer.enabled
                     if not layer.enabled:
                         layer.release_all()
@@ -277,10 +283,10 @@ def main() -> None:
                 acc = layer.v.get("accent_kind", "ohat")
                 sub = f"{layer.variant}  H:{hat} A:{acc}"
             else:
-                sub = layer.variant
+                sub = f"{layer.variant} (resting)" if layer.resting else layer.variant
             screen.blit(font.render(sub, True, DIM), (564, y))
             pygame.draw.rect(screen, BAR, (690, y + 4, 150, 10))
-            if layer.enabled:
+            if layer.enabled and not layer.resting:
                 pygame.draw.rect(screen, ACC, (690, y + 4, int(150 * layer.level), 10))
             y += 26
 

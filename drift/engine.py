@@ -94,12 +94,14 @@ class Engine:
         self._fifo = np.zeros((0, 2), dtype=np.float32)
         self._lock = threading.Lock()
         self.room = cfg.get("room", 1.0)
+        self.arrange: dict | None = None  # who plays when; see _set_arrange
         names = {x.name for x in self.layers if not x.fixed_variant}
         for name, variant in {**{k: v for k, v in DEFAULT_VARIANTS.items() if k in names},
                               **cfg.get("variants", {}), **(variants or {})}.items():
             self.layer(name).set_variant(variant)
         for layer in self.layers:
             layer.level = max(0.0, min(1.0, (self.p[layer.param] - layer.threshold) * 2.5))
+        self._set_arrange(cfg.get("arrange"))
 
     # ------------------------------------------------------------------ public API
 
@@ -124,6 +126,11 @@ class Engine:
             self.set_meter(cfg["meter"])
         for name, variant in cfg.get("variants", {}).items():
             self.set_variant(name, variant, fade=0.0 if immediate else fade)
+        if isinstance(preset, str) or "variants" in cfg:  # bare parameters leave the arrangement alone
+            with self._lock:
+                self._set_arrange(cfg.get("arrange"))
+                if self.arrange:  # it opens sparse, so take the new mode now instead of drifting there
+                    self.harmony.mode = self._mode_for(self.target["tension"])
 
     def set_meter(self, meter: str) -> None:
         """Time signature: '4/4', '3/4', '6/8', '7/8', '5/4', '12/8', or grouped like
@@ -139,6 +146,7 @@ class Engine:
     def default_variants(self, fade: float | None = None) -> dict[str, str]:
         """Every layer back to its default variant (DEFAULT_VARIANTS, else its first)."""
         with self._lock:
+            self._set_arrange(None)
             for layer in self.layers:
                 if not layer.fixed_variant:
                     self._switch(layer, DEFAULT_VARIANTS.get(layer.name, next(iter(layer.VARIANTS))), fade)
@@ -176,6 +184,7 @@ class Engine:
         disabled layers. JSON-serialisable. Engine.from_config(cfg) restores it; the music
         then starts from the beginning of that seed rather than where you left off."""
         return {
+            **({"arrange": self.arrange} if self.arrange else {}),
             "seed": self.seed,
             "params": {k: round(v, 4) for k, v in self.target.items()},
             "room": self.room,
@@ -186,7 +195,8 @@ class Engine:
 
     @classmethod
     def from_config(cls, cfg: dict, **kw) -> Engine:
-        eng = cls({**cfg.get("params", {}), "room": cfg.get("room", 1.0), "meter": cfg.get("meter", "4/4")},
+        eng = cls({**cfg.get("params", {}), "room": cfg.get("room", 1.0), "meter": cfg.get("meter", "4/4"),
+                   "arrange": cfg.get("arrange")},
                   seed=cfg.get("seed"), variants=cfg.get("variants"), **kw)
         for name in cfg.get("disabled", []):
             eng.layer(name).enabled = False
@@ -207,6 +217,7 @@ class Engine:
             "params": dict(self.p),
             "layers": {x.name: round(x.level, 2) if x.enabled else None for x in self.layers},
             "variants": self.variants(),
+            "resting": [x.name for x in self.layers if x.resting],
             "notes": sum(len(x.notes) for x in self.layers + [g[0] for g in self._ghosts]),
         }
 
@@ -265,6 +276,35 @@ class Engine:
             self._enter.add(layer)
         layer.set_variant(variant)
 
+    def _set_arrange(self, arrange: dict | None) -> None:
+        """Without an arrangement every layer comes and goes by itself. With one, the music moves
+        in sections and only the named layers play:
+        {"bars": 8, "base": [layers that always play], "parts": [[[layers on top], weight], ...]}.
+        It opens with the base alone, then draws a part per section, never the same one twice running."""
+        self.arrange = arrange
+        # The opening counts as the empty part, so it isn't drawn again straight after.
+        self._part = next((i for i, (on_top, _) in enumerate(arrange["parts"]) if not on_top), None) if arrange else None
+        self._section_age = 0
+        self._cast(arrange["base"] if arrange else None)
+
+    def _cast(self, names: list[str] | None, offset: int = 0) -> None:
+        for layer in self.layers:
+            if names is None or layer.name in names:
+                if layer.resting:
+                    layer.resting = False
+                    self._enter.add(layer)
+            elif not layer.resting:
+                layer.rest(offset)
+
+    def _next_section(self, offset: int) -> None:
+        a = self.arrange
+        if self.bar % a["bars"] == 0 and self._section_age * 2 >= a["bars"]:
+            options = [i for i in range(len(a["parts"])) if i != self._part] or [0]
+            self._part = self.rng.choices(options, [a["parts"][i][1] for i in options])[0]
+            self._section_age = 0
+            self._cast([*a["base"], *a["parts"][self._part][0]], offset)
+        self._section_age += 1
+
     def _progress(self, start: int, length: int, n: int) -> np.ndarray:
         return np.clip((self.samples + np.arange(n) - start) / length, 0.0, 1.0)
 
@@ -319,6 +359,8 @@ class Engine:
             bar = self.bar
             for layer in voices:
                 layer.update_level(self)
+            if self.arrange:
+                self._next_section(offset)
             self.chord_bars_left -= 1
             if self.chord_bars_left <= 0:
                 if bar and bar % 8 == 0:

@@ -17,7 +17,7 @@ Demo keys:
 | key | does |
 |---|---|
 | arrows | select / change a parameter |
-| `1`-`9`, `0` | glide to a preset |
+| `1`-`9`, `0`, `-`, `=`, `\` | glide to a preset |
 | `D` | fade back to the default variants (e.g. after `tavern`) |
 | `Q`-`P` | toggle a layer; `Ctrl` solos it, `Shift` crossfades to its next variant |
 | `V` | re-roll all variants |
@@ -40,6 +40,15 @@ hammered dulcimer, fiddle or recorder, frame drum and tambourine. Raise `drive` 
 strummed chords, an oom-pah bass and drum rolls join in. These presets crossfade the
 instruments as well as the parameters. Other presets keep whatever instruments are
 playing, so press `D` to fade back to the synths.
+
+`trap` is a blown-out 808 with slides, clap and snare on 3, and rolling hats. It sits at 100
+BPM and works from 80 to 120. Drums and bass always play; every 8 bars it picks one simple
+part to go on top (keys, a slow climbing synth, a lead or a pad), or nothing. In the demo the
+others show as resting. Swap in `bass=808` for the same line through a working speaker.
+
+`bacteria` is a console boss theme written with no music theory: two chip voices crawl up and
+down by semitones, one in 32nds, over crushed drums and a buzzing bass that comes and goes.
+The wriggle repeats every two bars and changes every eight.
 
 ## Use it
 
@@ -157,13 +166,13 @@ and try it with different seeds.
 | drone | `warm`, `organ` (root + fifth), `choir` (formants), `sub` (deep, pulsing), `hurdy` (hurdy-gurdy drone strings with buzzing trompette) |
 | pad | `strings`, `glass` (+ octave shimmer), `breath` (slow, airy), `viols` (bowed consort), `bloom` (filter opens as it swells) |
 | swell | `flute`, `strings`, `shimmer` (octaves, flutter), `rise` (brassy, opens up) |
-| arp | `pluck`, `marimba`, `glass`, `lute` (plucked string), `sequence` (gated saw, up/down in order) |
-| bells | `chime`, `glock` (little runs), `gong` (rare, low), `dulcimer` (hammered, double-strung), `kalimba` (runs) |
-| melody | `flute`, `whistle`, `reed`, `hurdy` (hurdy-gurdy chanter), `fiddle`, `recorder`, `lead` (synth, busier rhythms) |
-| drums | `punchy`, `808`, `dusty` (swung, dark), `industrial` (distorted), `tavern` (frame drum, tambourine, claps) |
-| bass | `saw`, `sub`, `acid` (squelchy, wanders), `folk` (plucked oom-pah), `reese` (wide, long notes) |
-| stabs | `supersaw`, `organ` (house), `pluck`, `strum` (strummed lute chords), `brass` |
-| riser | `sweep`, `noise`, `tonal`, `reverse` (reversed cymbal), `roll` (drum roll) |
+| arp | `pluck`, `marimba`, `glass`, `lute` (plucked string), `sequence` (gated saw, up/down in order), `stairs` (climbs in steps, opening up), `steps` (one slow climb, then silence), `bacteria` (32nds crawling by semitones) |
+| bells | `chime`, `glock` (little runs), `gong` (rare, low), `dulcimer` (hammered, double-strung), `kalimba` (runs), `musicbox` (looped two-bar motif), `hook` (dark keys, a few notes a bar) |
+| melody | `flute`, `whistle`, `reed`, `hurdy` (hurdy-gurdy chanter), `fiddle`, `recorder`, `lead` (synth, busier rhythms), `frills` (plucky lead with turns, runs and cascades), `hook` (a few long notes), `creep` (chip lead crawling by semitones) |
+| drums | `punchy`, `808`, `dusty` (swung, dark), `industrial` (distorted), `tavern` (frame drum, tambourine, claps), `trap` (half-time clap, hat rolls), `chip` (bit-crushed console kit) |
+| bass | `saw`, `sub`, `acid` (squelchy, wanders), `folk` (plucked oom-pah), `reese` (wide, long notes), `808` (long tuned sub with slides), `altima` (the 808 through a blown subwoofer), `boss` (buzzing saw riff) |
+| stabs | `supersaw`, `organ` (house), `pluck`, `strum` (strummed lute chords), `brass`, `horns` (few, heavy hits) |
+| riser | `sweep`, `noise`, `tonal`, `reverse` (reversed cymbal), `roll` (drum roll), `stairs` (synth climbing the scale) |
 
 Variants of the same layer are calibrated to the same loudness, so swapping one
 doesn't change the mix balance.

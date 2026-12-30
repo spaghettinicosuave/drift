@@ -3,7 +3,9 @@
 Missing parameters fall back to engine.DEFAULTS (so presets without `drive` are pure ambient).
 `meter` is any time signature ("4/4" if omitted; loading a preset without one keeps the
 current meter). `variants` switch instruments when the preset is loaded; presets without
-them keep whatever instruments are playing. A new Engine starts with DEFAULT_VARIANTS."""
+them keep whatever instruments are playing. A new Engine starts with DEFAULT_VARIANTS.
+`arrange` limits which layers play in each section (engine.Engine._set_arrange); loading a
+preset without one ends it."""
 
 # The instruments an Engine starts with, and what default_variants() returns to.
 DEFAULT_VARIANTS = {"drone": "choir", "pad": "breath", "swell": "shimmer", "arp": "glass",
@@ -16,6 +18,17 @@ BATTLE = {"drone": "hurdy", "pad": "viols", "swell": "strings", "arp": "sequence
 # Italo disco: four-on-the-floor, dense chorus pad, sequenced lead, cowbell offbeats, gated bass.
 ITALO = {"drone": "brasspad", "pad": "italo", "swell": "rise", "arp": "sequence", "bells": "gong",
          "melody": "lead", "drums": "italo", "bass": "italo", "stabs": "italo", "riser": "sweep"}
+
+# Trap: blown 808 and drums carry it. One plain part at a time sits on top, often none.
+TRAP = {"drone": "sub", "pad": "bloom", "swell": "shimmer", "arp": "steps", "bells": "hook",
+        "melody": "hook", "drums": "trap", "bass": "altima", "stabs": "horns", "riser": "reverse"}
+TRAP_PARTS = {"bars": 8, "base": ["drums", "bass"],
+              "parts": [[[], 3.0], [["bells"], 2.5], [["arp"], 1.5], [["melody"], 1.5], [["pad"], 1.0]]}
+
+# Bacteria: console chips crawling chromatically over a boss-fight bass. Dry, looped, no idea what key
+# it's in. "bass" is listed twice so it can hold for two sections running.
+BACTERIA = {**DEFAULT_VARIANTS, "arp": "bacteria", "melody": "creep", "drums": "chip", "bass": "boss"}
+BACTERIA_PARTS = {"bars": 4, "base": ["arp", "melody", "drums"], "parts": [[["bass"], 3.0], [["bass"], 3.0], [[], 1.0]]}
 
 TAVERN = {"drone": "hurdy", "pad": "viols", "swell": "flute", "arp": "lute", "bells": "dulcimer",
           "melody": "hurdy", "drums": "tavern", "bass": "folk", "stabs": "strum", "riser": "roll"}
@@ -53,4 +66,11 @@ PRESETS: dict[str, dict] = {
     # Minor-leaning dorian (tension ~0.45) with airy brightness; raise drive to go full dancefloor.
     "italo": {"tempo": 126, "energy": 0.72, "drive": 0.85, "tension": 0.45, "brightness": 0.72, "space": 0.5,
               "variants": ITALO},
+    # Trap: slow and heavy, snare on 3. Good anywhere from 80 to 120. Minor. Names 4/4 because
+    # the grooves are written for it (other meters work if you switch afterwards).
+    "trap": {"tempo": 100, "meter": "4/4", "energy": 0.6, "drive": 0.92, "tension": 0.75, "brightness": 0.5,
+             "space": 0.25, "variants": TRAP, "arrange": TRAP_PARTS},
+    # Music for bacteria, after the xQc / DJ Toenail meme.
+    "bacteria": {"tempo": 130, "meter": "4/4", "energy": 0.85, "drive": 0.6, "tension": 0.75, "brightness": 0.6,
+                 "space": 0.08, "room": 0.6, "variants": BACTERIA, "arrange": BACTERIA_PARTS},
 }

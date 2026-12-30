@@ -45,6 +45,80 @@ CHANTER_BODY = ((1000.0, 400.0, 3.0), (2500.0, 700.0, 2.0))
 DULCIMER_BODY = ((400.0, 200.0, 0.6), (2000.0, 800.0, 0.5))
 
 
+# 808 patterns as two-bar loops of 16th steps. The snare owns step 8 (half time), so they
+# leave it alone and let the 808 ring underneath.
+TRAP_LOOPS = [
+    ([0, 7, 10], [0, 3, 10, 14]),
+    ([0, 3, 6, 11], [0, 7, 10, 13]),
+    ([0, 6, 10], [0, 2, 10, 11, 14]),
+    ([0, 10], [0, 5, 10, 14]),
+    ([0, 3, 10], [0, 3, 7, 10, 13]),
+    ([0, 5, 11, 14], [0, 6, 11]),
+]
+
+
+def trap_bar(ctx: Engine) -> dict:
+    """This bar's trap pattern, shared by drums (kick) and bass (808) so they hit together:
+    {"back": snare step, "hits": [(step, length in steps, semitones off the root, slide or None)]}.
+    Whichever layer asks first writes it. The loop holds for 8 bars, with small variations."""
+    st = ctx.flags.get("trap")
+    if st and st["bar"] == ctx.bar:
+        return st
+    r, B = ctx.rng, ctx.bar_steps
+    loop = st["loop"] if st and st["B"] == B and ctx.bar % 8 else None
+    if B == 16:
+        back = 8
+        loop = loop or r.choice(TRAP_LOOPS)
+        steps = list(loop[ctx.bar % 2])
+    else:  # other meters: snare on the beat nearest the middle, 808s around it
+        back = min(ctx.beats[1:] or (B // 2,), key=lambda b: (abs(b - B / 2), -b))
+        if loop is None:
+            free = [i for i in range(2, B) if i != back]
+            loop = tuple(sorted({0, *r.sample(free, min(len(free), max(1, B // 5)))}) for _ in range(2))
+        steps = list(loop[ctx.bar % 2])
+    if ctx.bar % 4 == 3 and B - 1 not in steps and r.random() < 0.5:
+        steps.append(B - 1)  # pickup into the next bar
+    hits = []
+    for i, s in enumerate(steps):
+        length = (steps[i + 1] if i + 1 < len(steps) else B) - s
+        off = r.choices([0, 12, 7, -5], [8, 1.2, 0.8, 0.8])[0] if i else 0
+        slide = r.choice([12, 7, -12]) if length >= 4 and i and r.random() < 0.4 else None
+        hits.append((s, length, off, slide))
+    st = ctx.flags["trap"] = {"bar": ctx.bar, "B": B, "loop": loop, "back": back, "hits": hits}
+    return st
+
+
+def pulse(n: int, width: float, slope: float) -> np.ndarray:
+    """Harmonics of a console pulse wave; higher `slope` is duller."""
+    k = np.arange(1, n + 1)
+    return np.abs(np.sin(np.pi * k * width)) / k**slope
+
+
+def wriggle(r, n: int, span: int) -> list[int]:
+    """`n` semitone offsets in 0..span that crawl up and down one key at a time, turning when
+    they feel like it and sometimes hopping elsewhere on the turn. No regard for the scale."""
+    pos, step, run, out = r.randrange(span + 1), r.choice([-1, 1]), r.randint(3, 8), []
+    for _ in range(n):
+        out.append(pos)
+        run -= 1
+        if run <= 0 or not 0 <= pos + step <= span:
+            step, run = -step, r.randint(3, 8)
+            if r.random() < 0.35:
+                pos = r.randrange(span + 1)
+        pos = max(0, min(span, pos + step))
+    return out
+
+
+def wriggle_loop(layer: Layer, ctx: Engine, n: int, span: int) -> list[int]:
+    """This bar's `n` offsets of the layer's two-bar loop: the second bar starts like the first
+    and loses its way. A new loop comes every 8 bars."""
+    st = layer.__dict__.get("_worm")
+    if st is None or st["n"] != n or (ctx.bar % 8 == 0 and st["bar"] != ctx.bar):
+        a = wriggle(ctx.rng, n, span)
+        st = layer._worm = {"n": n, "bar": ctx.bar, "bars": (a, a[: n // 2] + wriggle(ctx.rng, n - n // 2, span))}
+    return st["bars"][ctx.bar % 2]
+
+
 class Layer:
     name = "layer"
     # Default mix settings; override per instance via constructor kwargs.
@@ -68,6 +142,7 @@ class Layer:
         if gain is not None:
             self.gain = gain
         self.enabled = enabled
+        self.resting = False  # sitting out this section (Engine.arrange); `enabled` is the user's mute
         self.notes: list[Note] = []
         self.level = 0.0
         self.wander = 0.0
@@ -109,9 +184,14 @@ class Layer:
 
     # ---- activity
 
+    def rest(self, offset: int = 0) -> None:
+        """Bow out of the current section, letting sounding notes fade."""
+        self.resting = True
+        self.release_all(offset)
+
     @property
     def active(self) -> bool:
-        return self.enabled and self.level > 0.05
+        return self.enabled and not self.resting and self.level > 0.05
 
     def update_level(self, ctx: Engine) -> None:
         """Called once per bar."""
@@ -409,16 +489,87 @@ class Arp(Layer):
             timbre=lambda b, d: dsp.Wave(dsp.harmonic_amps(20, 0.5 + 0.4 * b), unison=((-5, 1.0), (5, 1.0)),
                                          dark=dsp.harmonic_amps(5, 0.2), morph=0.15),
         ),
+        "stairs": dict(  # square-ish synth climbing in steps, opening up as it goes (see FIGURES)
+            low=57, high=88, walk="stairs", gate=0.75, echo=0.4, reverb=0.25, gain=2.1,
+            timbre=lambda b, d: dsp.Wave(dsp.harmonic_amps(12, 0.35 + 0.55 * b, odd_only=True),
+                                         unison=((-6, 1.0), (6, 1.0)),
+                                         dark=dsp.harmonic_amps(4, 0.25), morph=0.09),
+        ),
+        "steps": dict(  # one slow flight of 8ths or quarters every two bars, then silence
+            low=55, high=84, walk="stairs", figures=["single", "treads"], treads=[(1, 0, 1, 0), (1, 0, 0, 0)],
+            flight=8, gate=1.5, echo=0.25, reverb=0.25, gain=3.0,  # (gain: it usually plays alone)
+            timbre=lambda b, d: dsp.Wave(dsp.harmonic_amps(12, 0.3 + 0.5 * b, odd_only=True),
+                                         unison=((-6, 1.0), (6, 1.0)),
+                                         dark=dsp.harmonic_amps(4, 0.25), morph=0.12),
+        ),
+        "bacteria": dict(  # chip synth crawling by semitones in 32nds, forever
+            center=78, span=10, walk="wriggle", echo=0.0, reverb=0.05, duck=0.0, gain=1.9,
+            timbre=lambda b, d: dsp.Wave(pulse(11, 0.4, 1.5 - 0.5 * b)),
+        ),
     }
+
+    def _wriggle(self, ctx, offset):
+        v, B = self.v, ctx.bar_steps
+        shape = wriggle_loop(self, ctx, 2 * B, v["span"])
+        if not self.active:
+            return
+        base = ctx.harmony.near(0, v["center"])
+        timbre = v["timbre"](ctx.p["brightness"], 0.0)
+        half = 0.5 * ctx.step_seconds
+        for k in (0, 1):
+            amp = 0.16 * self.level * (1.0 if k == 0 and ctx.beat_at(ctx.pos)[1] == 0 else 0.8)
+            self.play(ctx, base + shape[2 * ctx.pos + k], amp, Envelope(0.002, 0.05, 0.6, 0.012), timbre,
+                      offset + int(k * 0.5 * ctx.step_samples), duration=half * 0.85, pan=0.08)
+
+    # Staircases: how far up the chord the k-th note of a flight stands.
+    FIGURES = {
+        "single": lambda k: k,  # 0 1 2 3
+        "climb": lambda k: k // 4 + k % 4,  # 0123 1234 2345: four up, start one higher
+        "threes": lambda k: k // 3 + k % 3,  # the same in threes, rolling against the beat
+        "treads": lambda k: k // 2,  # 00 11 22 33
+        "leap": lambda k: k // 2 + 3 * (k % 2),  # each step answered from above
+    }
+    # Which 16ths sound, over one beat.
+    TREADS = [(1, 1, 1, 1), (1, 0, 1, 1), (1, 1, 1, 0), (1, 0, 1, 0)]
 
     def __init__(self, **kw):
         super().__init__(**kw)
         self.pattern = euclid(5, 16)
+        self.flight: dict | None = None  # the staircase being climbed
         self.bars_left = 0
         self.pos = 0.5  # position in the chord-tone pool, 0..1
         self.dir = 1
 
+    def _stairs(self, ctx, offset):
+        """Climb a flight over two bars, then start again from the bottom. The figure holds
+        for 8 bars; the last flight of the 8 sometimes comes back down."""
+        r, v, B = ctx.rng, self.v, ctx.bar_steps
+        if self.flight is None or (ctx.pos == 0 and ctx.bar % 8 == 0):
+            figures = v.get("figures", ["climb", "threes", "treads", "leap"])
+            self.flight = {"figure": r.choice(figures), "tread": r.choice(v.get("treads", self.TREADS)), "k": 0}
+        fl = self.flight
+        if ctx.pos == 0 and ctx.bar % 2 == 0:
+            fl["k"] = 0
+            fl["down"] = ctx.bar % 8 == 6 and r.random() < 0.4
+        if not self.active or not fl["tread"][ctx.pos % 4] or fl["k"] >= v.get("flight", 999):
+            return
+        pool = ctx.harmony.chord_midis(v["low"], v["high"])
+        if not pool:
+            return
+        i = self.FIGURES[fl["figure"]](fl["k"]) % len(pool)
+        fl["k"] += 1
+        midi = pool[-1 - i if fl.get("down") else i]
+        height = (ctx.bar % 2 + ctx.pos / B) / 2  # 0..1 over the flight
+        accent = (1.0 if ctx.beat_at(ctx.pos)[1] == 0 else 0.7) * (0.6 + 0.4 * height)
+        if ctx.flags.get("melody"):
+            accent *= 0.6
+        timbre = v["timbre"](clamp(ctx.p["brightness"] - 0.3 + 0.6 * height), 0.0)
+        self.play(ctx, midi, 0.16 * self.level * accent, Envelope(0.003, 0.15, 0.45, 0.07), timbre, offset,
+                  pan=0.5 * (-1 if fl["k"] % 2 else 1) * height, duration=ctx.step_seconds * v["gate"])
+
     def on_bar(self, ctx, bar, offset):
+        if self.v["walk"] in ("stairs", "wriggle"):
+            return
         self.bars_left -= 1
         if self.bars_left <= 0 or len(self.pattern) != ctx.bar_steps:
             r = ctx.rng
@@ -440,6 +591,12 @@ class Arp(Layer):
         return min(n - 1, int(self.pos * n))
 
     def on_step(self, ctx, step, offset):
+        if self.v["walk"] == "stairs":
+            self._stairs(ctx, offset)
+            return
+        if self.v["walk"] == "wriggle":
+            self._wriggle(ctx, offset)
+            return
         if not self.active or not self.pattern[ctx.pos % len(self.pattern)]:
             return
         r, v = ctx.rng, self.v
@@ -501,10 +658,60 @@ class Bells(Layer):
             low=64, high=86, decay=0.35, prob=0.2, counts=[3, 4, 5], style="run", gain=0.53, reverb=0.5,
             timbre=lambda b: dsp.struck([1.0, 3.0, 5.2], [1.0, 0.2 + 0.2 * b, 0.08], 0.4 + 0.4 * b, 1.5),
         ),
+        "musicbox": dict(  # a cold little two-bar loop with flicked double notes
+            low=69, high=93, decay=0.4, style="loop", gain=0.65, reverb=0.45, echo=0.3,
+            timbre=lambda b: dsp.struck([1.0, 2.0, 3.0, 5.4, 8.2], [1.0, 0.35, 0.3, 0.2, 0.08], 0.5 + 0.5 * b, 0.9),
+        ),
+        "hook": dict(  # dark keys: two or three notes a bar, the same ones for 32 bars
+            low=60, high=79, decay=0.45, style="loop", counts=[2, 2, 3], grid=4, flick=0.0, lift=0.0, hold=32,
+            gain=1.0, reverb=0.35, echo=0.2,
+            timbre=lambda b: dsp.struck([1.0, 2.0, 3.0, 4.0, 5.02], [1.0, 0.5, 0.2, 0.12, 0.06], 0.4 + 0.4 * b, 0.8),
+        ),
     }
+
+    def _loop(self, ctx, bar, offset):
+        """Repeat a two-bar motif for 8 bars. It keeps its rhythm and shape while the chords
+        move under it; flicks (a quick note from above) and an octave jump vary the repeats."""
+        r, v, B = ctx.rng, self.v, ctx.bar_steps
+        st = self.__dict__.get("motif")
+        if st is None or st["B"] != B or bar % v.get("hold", 8) == 0:
+            cells = []
+            for half in range(2):
+                grid = range(0, B, v.get("grid", 2))
+                at = sorted(r.sample(grid, min(len(grid), r.choice(v.get("counts", [3, 4, 4, 5])))))
+                if half == 0 and 0 not in at:
+                    at[0] = 0
+                i = r.randrange(2, 6)
+                for a in at:
+                    cells.append((half, a, i))
+                    i = max(0, i + r.choice([-2, -1, -1, 1, 1, 2]))
+            st = self.motif = {"B": B, "cells": cells}
+        tones = ctx.harmony.chord_midis(v["low"], v["high"])
+        if not self.active or not tones:
+            return
+        timbre = v["timbre"](ctx.p["brightness"])
+        env = Envelope(0.002, (2.5 + 2 * ctx.p["space"]) * v["decay"], 0.0, 1.0)
+        quiet = 0.6 if ctx.flags.get("melody") else 1.0
+        lift = 12 if bar % 8 >= 6 and r.random() < v.get("lift", 0.5) else 0
+        for half, at, i in st["cells"]:
+            if half != bar % 2:
+                continue
+            midi = tones[i % len(tones)] + lift
+            pos = offset + int(at * ctx.step_samples)
+            amp = 0.13 * self.level * quiet * r.uniform(0.75, 1.0)
+            pan = r.uniform(-0.45, 0.45)
+            if r.random() < v.get("flick", 0.25):  # flick: the scale tone above, a 32nd ahead
+                above = ctx.harmony.scale_midis(midi + 1, midi + 3)
+                if above:
+                    self.play(ctx, above[0], amp * 0.6, env, timbre, pos, pan=pan)
+                    pos += int(0.5 * ctx.step_samples)
+            self.play(ctx, midi, amp, env, timbre, pos, pan=pan)
 
     def on_bar(self, ctx, bar, offset):
         r, v = ctx.rng, self.v
+        if v["style"] == "loop":
+            self._loop(ctx, bar, offset)
+            return
         if not self.active or r.random() > v["prob"] + 0.2 * self.level:
             return
         tones = ctx.harmony.chord_midis(v["low"], v["high"])
@@ -579,7 +786,32 @@ class Melody(Layer):
             center=74, vib=(5.0, 0.002), attack=0.01, lens=([1, 2, 2, 3, 4], [2, 4, 3, 2, 2]), echo=0.55, gain=1.32,
             timbre=lambda b: dsp.Wave(dsp.harmonic_amps(16, 0.5 + 0.4 * b), unison=((-6, 1.0), (6, 1.0))),
         ),
+        "frills": dict(  # plucky lead that can't leave a gap alone: turns, runs, cascades (see _frill)
+            center=77, vib=(5.2, 0.004), attack=0.004, lens=([2, 3, 4, 6, 8], [2, 3, 4, 3, 1]), echo=0.4, reverb=0.35,
+            gain=1.5, frill=0.6, eager=0.3,
+            timbre=lambda b: dsp.Wave([1.0, 0.55, 0.3 + 0.2 * b, 0.25, 0.12, 0.12 * b, 0.08 * b, 0.05 * b],
+                                      unison=((-4, 1.0), (4, 1.0)), dark=[1.0, 0.25, 0.08], morph=0.18),
+        ),
+        "hook": dict(  # a few long notes with room between them, and a frill once in a while
+            center=70, vib=(5.0, 0.003), attack=0.01, lens=([4, 6, 8], [3, 3, 2]), echo=0.25, reverb=0.3,
+            gain=1.9, frill=0.15, eager=0.6,
+            timbre=lambda b: dsp.Wave([1.0, 0.5, 0.25 + 0.2 * b, 0.2, 0.1, 0.08 * b],
+                                      unison=((-4, 1.0), (4, 1.0)), dark=[1.0, 0.25, 0.08], morph=0.25),
+        ),
+        "creep": dict(  # chip lead on a slow chromatic crawl in 8ths, looped; goes with arp "bacteria"
+            center=69, span=10, creep=True, vib=(6.0, 0.006), echo=0.0, reverb=0.05, gain=2.3, lens=([2], [1]),
+            timbre=lambda b: dsp.Wave(pulse(13, 0.25, 1.5 - 0.5 * b)),
+        ),
     }
+
+    def _creep(self, ctx, offset):
+        v = self.v
+        shape = wriggle_loop(self, ctx, max(1, ctx.bar_steps // 2), v["span"])
+        if ctx.pos % 2 or not self.active:
+            return
+        midi = ctx.harmony.near(0, v["center"]) + shape[min(ctx.pos // 2, len(shape) - 1)]
+        self.play(ctx, midi, 0.13 * self.level, Envelope(0.004, 0.12, 0.7, 0.03), v["timbre"](ctx.p["brightness"]),
+                  offset, duration=1.8 * ctx.step_seconds, pan=-0.08, vibrato=v["vib"])
 
     def __init__(self, **kw):
         super().__init__(**kw)
@@ -617,15 +849,21 @@ class Melody(Layer):
     def on_variant(self):
         self.motif = None  # rhythms differ per variant
 
+    def rest(self, offset=0):
+        super().rest(offset)
+        self.queue.clear()
+
     def on_bar(self, ctx, bar, offset):
         # Drop notes whose step already passed (the layer was disabled mid-phrase);
         # otherwise the leftover queue would block new phrases forever.
         self.queue = {t: ev for t, ev in self.queue.items() if t >= ctx.step}
         ctx.flags["melody"] = bool(self.queue)
+        if self.v.get("creep"):
+            return
         if bar % 4 or self.queue or not self.active:
             return
         r = ctx.rng
-        if r.random() > 0.25 + 0.5 * self.level:
+        if r.random() > 0.25 + 0.5 * self.level + self.v.get("eager", 0.0):
             return
         if self.motif is None or r.random() < 0.3:
             self.motif = self._new_motif(r, ctx.bar_steps)
@@ -640,7 +878,39 @@ class Melody(Layer):
                 self.queue[t] = (anchor + d, ln)
                 t += ln
 
+    def _frill(self, ctx, midi, ln, amp, pan, offset, timbre) -> float:
+        """Decorate a note of `ln` steps with quick ones. Returns how many steps are left for
+        the note itself, which the caller plays from `offset`."""
+        r, h = ctx.rng, ctx.harmony
+        kind = r.choice(["turn", "run", "run", "cascade", "stutter"] if ln >= 4 else ["turn", "stutter"])
+        gap = r.choice([0.5, 2 / 3]) if ln >= 4 else 0.5  # 32nds or triplet 16ths
+        if kind == "turn":  # upper neighbour, back, lower neighbour, at the end of the note
+            up, down = h.scale_midis(midi + 1, midi + 3), h.scale_midis(midi - 3, midi - 1)
+            mids = [(up or [midi])[0], midi, (down or [midi])[-1]]
+        elif kind == "run":  # climb the scale towards whatever comes next
+            nxt = min((t for t in self.queue if t > ctx.step), default=None)
+            goal = h.near(self.queue[nxt][0], self.v["center"]) if nxt is not None else midi + 12
+            if goal >= midi:
+                mids = h.scale_midis(midi + 1, max(goal - 1, midi + 7))[:5]
+            else:
+                mids = h.scale_midis(min(goal + 1, midi - 7), midi - 1)[::-1][:5]
+        elif kind == "cascade":  # chord tones tumbling down from an octave up
+            mids = h.chord_midis(midi, midi + 14)[::-1][:5]
+        else:  # stutter: the same note, retriggered
+            mids = [midi] * 3
+        mids = mids[: max(1, int((ln - 1) / gap))]
+        start = ln - len(mids) * gap
+        env = Envelope(0.003, 0.12, 0.3, 0.12)
+        for k, m in enumerate(mids):
+            fade = 0.55 + 0.35 * (k / len(mids) if kind == "run" else 1 - k / len(mids))
+            self.play(ctx, m, amp * fade, env, timbre, offset + int((start + k * gap) * ctx.step_samples),
+                      duration=gap * ctx.step_seconds * 0.85, pan=clamp(pan + 0.12 * (k - 1), -0.7, 0.7))
+        return start
+
     def on_step(self, ctx, step, offset):
+        if self.v.get("creep"):
+            self._creep(ctx, offset)
+            return
         ev = self.queue.pop(step, None)
         if ev is None:
             return
@@ -665,6 +935,8 @@ class Melody(Layer):
                           duration=grace, pan=pan, **kw)
                 offset += int(grace * ctx.sr)
                 dur -= grace
+        if v.get("frill") and ln >= 3 and r.random() < v["frill"]:
+            dur = self._frill(ctx, midi, ln, amp, pan, offset, timbre) * ctx.step_seconds * 0.9
         self.play(ctx, midi, amp, Envelope(v["attack"], 0.4, 0.7, 0.5 + 0.1 * ln), timbre, offset,
                   duration=dur, pan=pan, **kw)
 
@@ -704,7 +976,16 @@ class Drums(Layer):
         "italo": dict(kick=(0.8, 0.55, 1.4), snare=(210, 0.10, 0.7), hats=(0.025, 0.18, 0.9),
                       mix=dict(snare=0.5, clap=1.5, hat=0.9, ohat=1.2), swing=0.0,
                       hat_kind="hat", accent_kind="rim", gain=1.1),
+        # Trap: half-time clap + snare on 3, short kick on top of the 808, hats that roll.
+        "trap": dict(kit="trap", kick=(1.3, 0.13, 2.6), snare=(215, 0.12, 0.95), hats=(0.028, 0.26, 0.9),
+                     mix=dict(snare=1.4, clap=1.8, hat=1.5, ohat=1.2, rim=0.6), swing=0.0, reverb=0.14, gain=1.1),
+        # Console drums: crushed, dry, and never more than boots and cats.
+        "chip": dict(kick=(1.4, 0.12, 2.5), snare=(200, 0.07, 1.0), hats=(0.018, 0.12, 0.8), crush=True, boots=True,
+                     mix=dict(snare=4.5, clap=2.0, hat=6.0, ohat=3.5), swing=0.0, reverb=0.02, gain=0.7),
     }
+
+    # Hat rolls: (steps they cover, hits in that time).
+    ROLLS = [(2, 4), (2, 3), (2, 6), (1, 3), (4, 6), (4, 8), (2, 8)]
 
     # Where things go, per (steps per bar, steps per beat). 4/4 is the original groove.
     GROOVES = {
@@ -725,6 +1006,7 @@ class Drums(Layer):
     def on_variant(self):
         self.kit = None
         self.kicks = {}
+        self.trap: list[tuple[float, str, float]] = []  # (step, sound, velocity) for this bar
 
     # Builders for hat and accent slots — swap via hat_kind / accent_kind in a variant.
     _HAT_BUILDERS = {
@@ -760,6 +1042,73 @@ class Drums(Layer):
             "ohat":  accent_build(sr, g, v),
             "crash": dsp.crash(sr, g),
         }
+        if v.get("crush"):
+            self.kit = {k: dsp.crush(s, sr) for k, s in self.kit.items()}
+        if v.get("kit") == "trap":
+            for st in range(-5, 6):  # rolls bend up or down
+                self.kit[f"hat{st}"] = dsp.repitch(self.kit["hat"], st)
+            self.kit["rim"] = dsp.rim(sr, g, 0.04)
+
+    def _trap_bar(self, ctx, bar, offset):
+        """Kicks with the 808, clap and snare on 3, 8th hats broken up by rolls."""
+        t, r, lv, B = trap_bar(ctx), ctx.rng, self.level, ctx.bar_steps
+        back, ev = t["back"], []
+        ev += [(s, "kick", 1.0 if i == 0 else 0.85) for i, (s, *_) in enumerate(t["hits"])]
+        if lv > 0.25:
+            ev += [(back, "clap", 1.0), (back, "snare", 0.9)]
+        hats = {float(i): 0.85 if i % 4 == 0 else 0.6 for i in range(0, B, 2)}
+        pitch: dict[float, int] = {}
+        fill = bar % 8 == 7 and lv > 0.4
+        rolls = 0 if lv < 0.4 else r.choice([0, 1, 1]) if lv < 0.7 else r.choice([1, 1, 2, 3])
+        for _ in range(rolls):
+            span, hits = r.choice(self.ROLLS)
+            start = r.choice([i for i in range(2, B - span + 1, 2)] or [0])
+            for i in [x for x in hats if start <= x < start + span]:
+                del hats[i]
+            bend, swell = r.choice([-1, 0, 0, 1]), r.random() < 0.6
+            for k in range(hits):
+                x, pos = k / hits, start + k * span / hits
+                hats[pos] = 0.35 + 0.5 * (x if swell else 1 - x)
+                pitch[pos] = round(bend * 5 * x)
+        if fill:  # snare roll into the next phrase, or the hats drop out and leave a hole
+            if r.random() < 0.65:
+                n = r.choice([6, 8])
+                ev += [(B - 4 + 4 * k / n, "snare", 0.25 + 0.6 * k / n) for k in range(n)]
+            else:
+                ev = [e for e in ev if e[0] < B - 4]
+            hats = {i: a for i, a in hats.items() if i < B - 4}
+        ev += [(i, f"hat{pitch.get(i, 0)}", a) for i, a in hats.items()]
+        if lv > 0.5 and not fill:
+            if r.random() < 0.35:
+                ev.append((r.choice([i for i in (2, 6, B - 2) if i < B]), "ohat", 0.9))
+            if r.random() < 0.4:
+                ev += [(i, "rim", r.uniform(0.6, 1.0)) for i in r.sample(range(1, B), 2) if i != back]
+            if r.random() < 0.25:
+                ev.append((B - 1, "snare", 0.3))
+        self.trap, self.pat = ev, {}
+        if bar % 8 == 0 and ctx.flags.pop("riser", False):
+            self.play_sample(self.kit["crash"], 0.45 * lv, offset, pan=r.uniform(-0.3, 0.3))
+
+    # sound -> (pan, level)
+    TRAP_MIX = {"snare": (0.05, 0.32), "clap": (-0.05, 0.32), "hat": (0.2, 0.14), "ohat": (-0.25, 0.12), "rim": (-0.4, 0.2)}
+
+    def _trap_step(self, ctx, offset):
+        if not self.active:
+            return
+        if self.kit is None:
+            self._build(ctx)
+        r, amp = ctx.rng, 0.35 + 0.65 * self.level
+        for pos, name, vel in self.trap:
+            if int(pos) != ctx.pos:
+                continue
+            at = offset + int((pos - int(pos)) * ctx.step_samples)
+            if name == "kick":
+                self.play_sample(self._kick(ctx), 0.9 * amp * vel, at)
+                ctx.kick(at)
+                continue
+            kind = "hat" if name.startswith("hat") else name
+            pan, a = self.TRAP_MIX[kind]
+            self.play_sample(self.kit[name], a * self.v["mix"][kind] * amp * vel * r.uniform(0.88, 1.0), at, pan=pan)
 
     def _kick(self, ctx) -> dsp.Sample:
         midi = ctx.harmony.near(0, 31)  # tuned to the key: ~44-62 Hz
@@ -788,6 +1137,9 @@ class Drums(Layer):
     def on_bar(self, ctx, bar, offset):
         if self.kit is None:
             self._build(ctx)
+        if self.v.get("kit") == "trap":
+            self._trap_bar(ctx, bar, offset)
+            return
         r, lv = ctx.rng, self.level
         B = ctx.bar_steps
         g = self._groove(ctx)
@@ -801,7 +1153,7 @@ class Drums(Layer):
                 kick[g["extra"]] = 0.6
             for i in offbeats:
                 hat[i] = 0.5
-        elif lv < 0.75:  # boots and cats
+        elif lv < 0.75 or self.v.get("boots"):  # boots and cats
             for i in g["boots"]:
                 kick[i] = 1.0
             if r.random() < 0.4:
@@ -857,6 +1209,9 @@ class Drums(Layer):
         return cache[meter]
 
     def on_step(self, ctx, step, offset):
+        if self.v.get("kit") == "trap":
+            self._trap_step(ctx, offset)
+            return
         if not self.active or not self.pat:
             return
         if self.kit is None:  # variant changed mid-bar
@@ -922,12 +1277,73 @@ class Bass(Layer):
                 morph=0.04,
             ),
         ),
+        "808": dict(  # long tuned 808 with slides, warm and only a little pushed
+            pattern="808", sub=dict(drive=1.6, rattle=0.0, decay=0.8), saturate=0.0, duck=0.0, reverb=0.0,
+            gain=0.68, timbre=None,
+        ),
+        "altima": dict(  # the same 808 through a blown subwoofer, trunk lid rattling along
+            pattern="808", sub=dict(drive=7.0, rattle=1.3, decay=1.1), saturate=0.0, duck=0.0, reverb=0.02,
+            gain=0.68, timbre=None,
+        ),
+        "boss": dict(  # final-boss buzz: saw whose filter snaps shut on every note, over a plain sub
+            pattern="boss", env=(0.003, 0.3, 0.6, 0.05), saturate=1.5, duck=0.0, reverb=0.0, gain=0.8,
+            timbre=lambda b, lv: dsp.Wave(1.0 / np.arange(1, 101 + int(80 * b)) ** 0.55, unison=((-5, 1.0), (5, 1.0)),
+                                          dark=1.0 / np.arange(1, 71) ** 0.8, morph=0.16),
+        ),
     }
+
+    # Bar rhythms for "boss" (step, length), in 4/4.
+    BOSS = [[(0, 4), (4, 4), (8, 2), (10, 2), (12, 4)], [(0, 4), (4, 2), (6, 2), (8, 4), (12, 4)],
+            [(0, 2), (2, 2), (4, 4), (8, 4), (12, 4)], [(0, 6), (6, 2), (8, 4), (12, 2), (14, 2)]]
+
+    def _boss(self, ctx, offset):
+        """A one-bar riff repeated for 8 bars, stomping between the tonic and wrong notes near it."""
+        r, B, v = ctx.rng, ctx.bar_steps, self.v
+        st = self.__dict__.get("riff")
+        if st is None or st["B"] != B or (ctx.bar % 8 == 0 and st["bar"] != ctx.bar):
+            if B == 16:
+                rhythm = r.choice(self.BOSS)
+            else:
+                rhythm = list(zip(ctx.beats, ctx.beat_lens))
+            notes = [(s, n, r.choice([0, 0, 1, -1, 3, 6]) if s else 0) for s, n in rhythm]
+            st = self.riff = {"B": B, "bar": ctx.bar, "notes": notes}
+        for s, n, off in st["notes"]:
+            if s == ctx.pos and self.active:
+                midi = ctx.harmony.near(0, 29) + off
+                amp, secs = 0.3 * (0.6 + 0.4 * self.level), ctx.step_seconds * n * 0.92
+                self.play(ctx, midi, amp * 8.0, Envelope(*v["env"]), v["timbre"](ctx.p["brightness"], self.level),
+                          offset, duration=secs)
+                self.play(ctx, midi, amp * 0.12, Envelope(0.004, 0.5, 0.7, 0.05), dsp.Wave([1.0]), offset, duration=secs)
+
+    def _808(self, ctx, offset):
+        for s, length, off, slide in trap_bar(ctx)["hits"]:
+            if s != ctx.pos:
+                continue
+            h = ctx.harmony
+            midi = h.near(h.degree, 33) + off
+            if midi > 47:  # keep it in the trunk
+                midi -= 12
+            secs = round(length * ctx.step_seconds, 2)
+            to = midi + slide if slide and 26 <= midi + slide <= 52 else None
+            cache = self.__dict__.setdefault("_subs", {})
+            key = (self.variant, midi, secs, to)
+            if key not in cache:
+                if len(cache) > 48:
+                    cache.clear()
+                cache[key] = dsp.sub808(ctx.sr, dsp.midi_to_hz(midi), secs, ctx.nprng,
+                                        slide_to=dsp.midi_to_hz(to) if to else None, **self.v["sub"])
+            self.play_sample(cache[key], 0.42 * (0.6 + 0.4 * self.level), offset)
 
     def on_step(self, ctx, step, offset):
         if not self.active:
             return
         v, B = self.v, ctx.bar_steps
+        if v["pattern"] == "boss":
+            self._boss(ctx, offset)
+            return
+        if v["pattern"] == "808":
+            self._808(ctx, offset)
+            return
         if v["pattern"] == "oompah":
             self._oompah(ctx, offset)
             return
@@ -1017,6 +1433,12 @@ class Stabs(Layer):
                 unison=((-18, 0.6), (-9, 1.0), (-3, 0.8), (0, 1.0), (3, 0.8), (9, 1.0), (18, 0.6)),
             ),
         ),
+        "horns": dict(  # trap brass: few, heavy hits that swell open
+            env=(0.02, 0.35, 0.6, 0.18), length=2.5, saturate=2.5, gain=0.6, echo=0.2,
+            rhythms={"4/4": [[0], [0, 3], [0, 3, 6], [0, 11], [6, 14], [0, 10, 13]]},
+            timbre=lambda b: dsp.Wave(dsp.harmonic_amps(4, 0.2), unison=((-9, 1.0), (0, 0.8), (9, 1.0)),
+                                      dark=dsp.harmonic_amps(22, 0.55 + 0.35 * b), morph=0.05),
+        ),
     }
 
     RHYTHMS = {
@@ -1091,15 +1513,23 @@ class Riser(Layer):
         "tonal": dict(noise=0.1, tone=0.5, octaves=2.0, gain=0.53),
         "reverse": dict(reverse=True, gain=1.13),  # a reversed cymbal sucking into the downbeat
         "roll": dict(gain=0.94, roll=True, threshold=0.5),  # frame-drum roll that speeds up into the downbeat
+        "stairs": dict(gain=0.6, stairs=True, reverb=0.35, eager=0.3),  # synth climbing the scale, 8ths to 32nds
     }
 
     def on_bar(self, ctx, bar, offset):
-        if bar % 8 != 6 or not self.active or ctx.rng.random() > 0.3 + 0.5 * self.level:
+        if bar % 8 != 6 or not self.active or ctx.rng.random() > 0.3 + 0.5 * self.level + self.v.get("eager", 0.0):
             return
         v = self.v
         secs = 2 * ctx.bar_steps * ctx.step_seconds
         if v.get("roll"):
             sample = dsp.drum_roll(ctx.sr, secs, ctx.nprng, dsp.midi_to_hz(ctx.harmony.near(0, 31) + 12))
+        elif v.get("stairs"):
+            h = ctx.harmony
+            low = h.near(0, 55)
+            # Two octaves of the scale without its 2nd and 6th, so it sits over any chord in key.
+            skip = {(h.root + h.scale[d]) % 12 for d in (1, 5)}
+            climb = [dsp.midi_to_hz(m) for m in h.scale_midis(low, low + 24) if m % 12 not in skip]
+            sample = dsp.stair_riser(ctx.sr, secs, climb, ctx.step_seconds, ctx.nprng)
         elif v.get("reverse"):
             sample = dsp.reverse_cymbal(ctx.sr, secs, ctx.nprng)
         else:

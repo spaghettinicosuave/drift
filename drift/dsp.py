@@ -456,6 +456,91 @@ def riser(sr: int, seconds: float, base_freq: float, rng: np.random.Generator,
     return Sample(x)
 
 
+def sub808(sr: int, freq: float, seconds: float, rng: np.random.Generator, drive: float = 3.0,
+           rattle: float = 0.3, decay: float = 0.9, slide_to: float | None = None) -> Sample:
+    """Tuned 808 bass through a speaker that can't take it. The sine is clipped off-centre (the
+    cone travels further one way than the other), which adds the harmonics small speakers need
+    to carry the note. `rattle` is the trunk lid: loose metal buzzing once per cone stroke.
+    `slide_to` glides to another pitch in the second half of the note. The end is faded, so
+    cutting each note at the next one keeps the line monophonic."""
+    n = max(int(sr * seconds), int(sr * 0.05))
+    t = np.arange(n) / sr
+    f = freq * (1.0 + 2.2 * np.exp(-t / 0.016))  # the knock at the front
+    if slide_to:
+        x = np.clip((t - 0.5 * seconds) / min(0.14, 0.3 * seconds), 0.0, 1.0)
+        f = f * (slide_to / freq) ** (x * x * (3 - 2 * x))
+    ph = np.cumsum(f) / sr  # cycles
+    env = np.exp(-t / decay)
+    cone = np.sin(TAU * ph) * env
+    soft = np.tanh(drive * cone)
+    hard = np.clip(drive * 1.8 * cone + 0.45 * env, -0.8, 1.0)  # bottoms out one way first
+    hard = _shape(hard, sr, lowpass=2200.0, highpass=25.0)
+    x = 0.6 * soft + 0.6 * hard
+    if rattle:
+        stroke = np.clip(1.0 - (ph % 1.0) / 0.35, 0.0, 1.0) ** 2  # loose metal slaps, then settles
+        lag = 1.0 - np.exp(-t / 0.03)  # the trunk takes a moment to get going
+        metal = _band_noise(n, sr, 170, 420, rng)
+        metal = _norm_std(metal) + 0.5 * _norm_std(_band_noise(n, sr, 1600, 3800, rng))
+        x = x + rattle * 0.3 * metal * stroke * lag * env
+    a, b = int(sr * 0.002), int(sr * 0.012)
+    x[:a] *= np.linspace(0, 1, a)
+    x[-b:] *= np.linspace(1, 0, b)
+    return Sample(x)
+
+
+def _norm_std(x: np.ndarray) -> np.ndarray:
+    return x / (x.std() + 1e-9)
+
+
+def repitch(s: Sample, semitones: float) -> Sample:
+    """The same sample played back faster or slower, as a sampler would."""
+    ratio = 2.0 ** (semitones / 12.0)
+    pos = np.arange(int(len(s.data) / ratio)) * ratio
+    return Sample(np.interp(pos, np.arange(len(s.data)), s.data))
+
+
+def crush(s: Sample, sr: int, rate: int = 11025, bits: int = 5) -> Sample:
+    """Old game console: hold each value until the next tick of a slow clock, in few levels."""
+    hold = max(1, round(sr / rate))
+    x = np.repeat(s.data[::hold], hold)[: len(s.data)]
+    q = 2.0 ** (bits - 1)
+    return Sample(np.round(x * q) / q)
+
+
+def stair_riser(sr: int, seconds: float, freqs: list[float], step_seconds: float, rng: np.random.Generator) -> Sample:
+    """A synth climbing `freqs` in hard steps, locked to the 16th grid: 8ths, then 16ths, then
+    32nds. The spectrum opens on the way up, and noise rises underneath."""
+    n = int(sr * seconds)
+    total = max(1, round(seconds / step_seconds))
+    at, times = 0.0, []
+    while at < total:
+        times.append(at)
+        at += 2.0 if at < total * 0.5 else 1.0 if at < total * 0.8 else 0.5
+    t = np.arange(n) / sr
+    out = np.zeros(n)
+    for i, s in enumerate(times):
+        end = times[i + 1] if i + 1 < len(times) else total
+        a, b = int(s * step_seconds * sr), min(n, int(end * step_seconds * sr))
+        if b <= a:
+            continue
+        pos = i / max(1, len(times) - 1)
+        f = freqs[min(len(freqs) - 1, int(pos * len(freqs)))]
+        tt = t[: b - a]
+        top = min(int(3 + 17 * pos), int(sr * 0.45 / (f * 1.01)))
+        tone = np.zeros(b - a)
+        for cents in (-7, 7):
+            fc = f * 2.0 ** (cents / 1200.0)
+            tone += sum(np.sin(TAU * k * fc * tt) / k for k in range(1, top + 1))
+        gate = np.exp(-tt / (0.55 * len(tt) / sr)) * np.minimum(1.0, tt / 0.003)
+        fade = min(len(tt), int(sr * 0.004))
+        gate[-fade:] *= np.linspace(1, 0, fade)
+        out[a:b] += tone * gate * (0.25 + 0.75 * pos**1.3)
+    x = out + 0.5 * _norm_std(_band_noise(n, sr, 2500, 12000, rng)) * (t / seconds) ** 3
+    fade = int(sr * 0.01)
+    x[-fade:] *= np.linspace(1, 0, fade)
+    return Sample(x)
+
+
 # --------------------------------------------------------------------------- acoustic one-shots
 
 
