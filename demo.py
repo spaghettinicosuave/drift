@@ -42,10 +42,14 @@ BG, FG, DIM, ACC, BAR, WARN = (16, 18, 26), (220, 222, 230), (110, 115, 135), (1
 
 def copy_text(text: str) -> bool:
     # External tools first: on X11 they keep serving the clipboard after we exit.
-    for cmd in (["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-ib"]):
+    cmds = (["clip"],) if sys.platform == "win32" else (
+        ["wl-copy"], ["xclip", "-selection", "clipboard"], ["xsel", "-ib"], ["pbcopy"]
+    )
+    for cmd in cmds:
         if shutil.which(cmd[0]):
-            subprocess.run(cmd, input=text.encode(), check=False)
-            return True
+            r = subprocess.run(cmd, input=text.encode(), check=False)
+            if r.returncode == 0:
+                return True
     try:
         pygame.scrap.put_text(text)
         return True
@@ -54,11 +58,14 @@ def copy_text(text: str) -> bool:
 
 
 def paste_text() -> str:
-    for cmd in (["wl-paste", "-n"], ["xclip", "-o", "-selection", "clipboard"], ["xsel", "-ob"]):
+    cmds = (["powershell", "-NoProfile", "-Command", "Get-Clipboard"],) if sys.platform == "win32" else (
+        ["wl-paste", "-n"], ["xclip", "-o", "-selection", "clipboard"], ["xsel", "-ob"], ["pbpaste"]
+    )
+    for cmd in cmds:
         if shutil.which(cmd[0]):
             r = subprocess.run(cmd, capture_output=True, check=False)
             if r.returncode == 0:
-                return r.stdout.decode(errors="ignore")
+                return r.stdout.decode(errors="ignore").strip()
     try:
         return pygame.scrap.get_text() or ""
     except Exception:
@@ -142,6 +149,7 @@ def main() -> None:
                         player.stop(fade_ms=4000)
                         chan = 1 - chan
                         player = start(reseed(eng, int(seed_input)))
+                        solo = None
                     seed_input = None
                 elif ev.key == pygame.K_BACKSPACE:
                     seed_input = seed_input[:-1]
@@ -300,9 +308,10 @@ def main() -> None:
             "V: re-roll variants   D: default variants   N: new seed   G: go to seed",
             "M: time sig (Shift+M: type)   C: copy seed   S: save   H/A: drums hat/accent",
             "  ".join(presets[:5]),
-            "  ".join(presets[5:]),
+            "  ".join(presets[5:9]),
+            "  ".join(presets[9:]),
         ]):
-            screen.blit(font.render(line, True, DIM if i < 3 else FG), (24, 482 + 22 * i))
+            screen.blit(font.render(line, True, DIM if i < 3 else FG), (24, 468 + 20 * i))
         pygame.display.flip()
         clock.tick(30)
 

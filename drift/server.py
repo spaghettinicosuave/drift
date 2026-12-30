@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import json
 import os
+import queue
 import subprocess
 import sys
 import threading
@@ -42,6 +43,20 @@ class AudioServer:
             stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env, text=True, bufsize=1,
         )
         self._lock = threading.Lock()
+        self._replies: queue.Queue[str | None] = queue.Queue()
+        threading.Thread(target=self._read_stdout, name="drift-server-read", daemon=True).start()
+
+    def _read_stdout(self) -> None:
+        if self.proc.stdout is None:
+            self._replies.put(None)
+            return
+        try:
+            for line in self.proc.stdout:
+                self._replies.put(line)
+        except (OSError, ValueError):
+            pass
+        finally:
+            self._replies.put(None)
 
     @property
     def alive(self) -> bool:
@@ -83,11 +98,19 @@ class AudioServer:
 
     def stats(self, timeout: float = 2.0) -> dict | None:
         """Ask the child how it is doing: underruns, render times, state."""
-        import select
-
+        if not self.alive:
+            return None
         self.send("stats")
-        ready, _, _ = select.select([self.proc.stdout], [], [], timeout)
-        return json.loads(self.proc.stdout.readline()) if ready else None
+        try:
+            line = self._replies.get(timeout=timeout)
+        except queue.Empty:
+            return None
+        if not line:
+            return None
+        try:
+            return json.loads(line)
+        except ValueError:
+            return None
 
     def stop(self, timeout: float = 2.0) -> None:
         if self.alive:
@@ -96,6 +119,13 @@ class AudioServer:
                 self.proc.wait(timeout)
             except subprocess.TimeoutExpired:
                 self.proc.kill()
+                self.proc.wait()
+        for pipe in (self.proc.stdin, self.proc.stdout):
+            if pipe is not None:
+                try:
+                    pipe.close()
+                except OSError:
+                    pass
 
 
 # ---------------------------------------------------------------------- child

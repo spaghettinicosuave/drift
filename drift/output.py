@@ -102,7 +102,10 @@ class PygamePlayer:
 
     def _feed(self):
         ch = self.channel
-        ch.play(self._next(wait=True))
+        first = self._next(wait=True)
+        if first is None:
+            return
+        ch.play(first)
         while not self._stop.is_set():
             if ch.get_queue() is None and (sound := self._next()) is not None:
                 if not ch.get_busy():  # ran dry before the next chunk was ready
@@ -141,6 +144,8 @@ class PygamePlayer:
 
 
 def write_wav(engine: Engine, path: str, seconds: float, progress: bool = False) -> None:
+    if seconds <= 0:
+        raise ValueError("seconds must be positive")
     frames = int(seconds * engine.sr)
     chunk = engine.sr * 5
     with wave.open(path, "wb") as w:
