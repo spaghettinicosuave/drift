@@ -16,6 +16,7 @@ grass). Saved values are only the ones that differ from the defaults.
 """
 
 import inspect
+import os
 import sys
 import time
 
@@ -89,6 +90,23 @@ def rows_for(name):
     return rows
 
 
+def _load_font(size: int, bold: bool = False) -> pygame.font.Font:
+    """Load a monospace font, falling back safely if SysFont fails on Windows registry entries."""
+    try:
+        return pygame.font.SysFont("monospace", size, bold=bold)
+    except Exception:
+        win_fonts = os.path.join(os.environ.get("WINDIR", r"C:\Windows"), "Fonts")
+        names = ("consolab.ttf", "courbd.ttf", "lucon.ttf") if bold else ("consola.ttf", "cour.ttf", "lucon.ttf")
+        for name in names:
+            path = os.path.join(win_fonts, name)
+            if os.path.exists(path):
+                try:
+                    return pygame.font.Font(path, size)
+                except Exception:
+                    continue
+        return pygame.font.Font(None, size)
+
+
 def main():
     pygame.mixer.pre_init(SR, -16, 2, 512)
     pygame.init()
@@ -96,8 +114,8 @@ def main():
     pygame.mixer.set_reserved(1)  # channel 0: the music bed
     screen = pygame.display.set_mode((W, H))
     pygame.display.set_caption("drift sfx lab")
-    font = pygame.font.SysFont("monospace", 15)
-    big = pygame.font.SysFont("monospace", 24, bold=True)
+    font = _load_font(15)
+    big = _load_font(24, bold=True)
     clock = pygame.time.Clock()
 
     names = sorted(sfx.RECIPES)

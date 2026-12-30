@@ -6,7 +6,7 @@ import threading
 import unittest
 import wave
 from pathlib import Path
-from unittest.mock import MagicMock
+from unittest.mock import MagicMock, patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -17,6 +17,26 @@ from drift.server import AudioServer
 
 
 class DriftFixTests(unittest.TestCase):
+    def test_demo_and_sfx_lab_load_font_survives_sysfont_typeerror(self):
+        try:
+            import pygame
+        except ImportError:
+            self.skipTest("pygame not installed")
+        import demo
+        import sfx_lab
+
+        pygame.font.init()
+        try:
+            with patch.object(pygame.font, "SysFont", side_effect=TypeError("bad registry int")):
+                f1 = demo._load_font(16)
+                f2 = demo._load_font(28, bold=True)
+                f3 = sfx_lab._load_font(15)
+                self.assertIsInstance(f1, pygame.font.Font)
+                self.assertIsInstance(f2, pygame.font.Font)
+                self.assertIsInstance(f3, pygame.font.Font)
+        finally:
+            pygame.font.quit()
+
     def test_pygame_player_feed_exits_cleanly_when_stopped_before_first_chunk(self):
         player = PygamePlayer.__new__(PygamePlayer)
         player._stop = threading.Event()
