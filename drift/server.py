@@ -78,6 +78,11 @@ class AudioServer:
     def warm(self, *names: str, **params) -> None:
         self.send("warm", names, params)
 
+    def bed(self, name: str, level: float, pan: float = 0.0) -> None:
+        """A sound that goes on (`beds.LOOPS`), at this level from now on. Said again at least
+        every couple of seconds, or it fades out."""
+        self.send("bed", name, round(level, 3), round(pan, 3))
+
     def volume(self, music: float | None = None, sfx: float | None = None) -> None:
         self.send("volume", music, sfx)
 
@@ -111,6 +116,7 @@ def _serve(cfg: dict) -> None:
     import pygame
 
     from . import sfx as sfxmod
+    from .beds import Beds
     from .engine import Engine
     from .output import PygamePlayer
 
@@ -120,6 +126,8 @@ def _serve(cfg: dict) -> None:
     music = PygamePlayer(engine, chunk=0.25, ahead=4).start()
     music.set_volume(cfg["music_volume"])
     fx = sfxmod.SfxPlayer(music=music, volume=cfg["sfx_volume"])
+
+    beds = Beds(first=1, volume=lambda: fx.volume)
 
     inbox: queue.Queue = queue.Queue()
 
@@ -147,6 +155,7 @@ def _serve(cfg: dict) -> None:
             line = inbox.get(timeout=0.01)
         except queue.Empty:
             fx.update()
+            beds.update()
             continue
         if line is None:
             break
@@ -157,6 +166,8 @@ def _serve(cfg: dict) -> None:
             if cmd == "play":
                 name, pan, volume, params = args
                 fx.play(name, pan=pan, volume=volume, **params)
+            elif cmd == "bed":
+                beds.set(*args)
             elif cmd == "set":
                 engine.set(**args[0])
             elif cmd == "load":
@@ -183,6 +194,7 @@ def _serve(cfg: dict) -> None:
         except Exception as e:  # one bad message must not kill the music
             print(f"drift.server: {line.strip()[:80]}: {e}", file=sys.stderr)
         fx.update()
+        beds.update()
     music.stop(fade_ms=300)
     time.sleep(0.3)
     pygame.mixer.quit()
